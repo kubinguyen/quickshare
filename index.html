@@ -81,8 +81,7 @@ select,#adv input{font:inherit;color:var(--tx);background:var(--card);border:1px
 
 <section class="card" id="connect">
   <div id="hostbox">
-    <p>Chọn cách kết nối rồi bấm nút để hiện mã. Máy còn lại quét bằng app Camera.</p>
-    <select id="mode"><option value="L">Cùng Wi-Fi hoặc hotspot (nhanh, mã QR nhỏ)</option><option value="W">Khác mạng: 4G, Wi-Fi khác (qua internet)</option></select>
+    <p>Bấm nút để hiện mã. Máy còn lại quét bằng app Camera, hoặc nhận liên kết nếu ở xa. Trang tự chọn đường kết nối tốt nhất: cùng mạng, hotspot hay qua internet.</p>
     <div class="row"><button id="bHost">Tạo mã kết nối</button></div>
   </div>
   <div id="joinbox" hidden>
@@ -132,7 +131,7 @@ select,#adv input{font:inherit;color:var(--tx);background:var(--card);border:1px
 <script>
 const $=s=>document.querySelector(s),CH=64*1024,HI=4*1024*1024,sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const fmt=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(2)+' GB';
-const st=t=>{const e=$('#st');e.textContent=t;e.dataset.on=t==='Đã kết nối'?1:0};
+const st=t=>{const e=$('#st');e.textContent=t;e.dataset.on=t.startsWith('Đã kết nối')?1:0};
 const rcv=[];
 const lb=(f,u)=>{const d=$('#lb'),v=f.type.startsWith('video/'),e=document.createElement(v?'video':'img');e.src=u;if(v){e.controls=true;e.playsInline=true}d.replaceChildren(e);d.hidden=false;d.onclick=ev=>{if(ev.target.tagName!=='VIDEO'){d.hidden=true;d.replaceChildren()}}};
 
@@ -184,12 +183,12 @@ const unpack=(s,type)=>{
 
 /* ---------- WebRTC + QR ---------- */
 let pc,dc,stream,scanning=false,offerStr=null,facing='environment',wan=false,qrText='',role='',wt;
-const gathered=()=>new Promise(r=>{if(pc.iceGatheringState==='complete')return r();pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&r();setTimeout(r,wan?7000:4000)});
+const gathered=()=>new Promise(r=>{if(pc.iceGatheringState==='complete')return r();pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&r();setTimeout(r,3500)});
 function newPc(w){
   if(pc)pc.close();
   pc=new RTCPeerConnection({iceServers:ice(w)});
   pc.onconnectionstatechange=()=>{const s=pc.connectionState;
-    if(s==='connected'){clearTimeout(wt);st('Đã kết nối')}
+    if(s==='connected')ok();
     if(s==='disconnected')st('Mất tín hiệu, đang thử nối lại…');
     if(s==='failed'||s==='closed'){st('Mất kết nối, tải lại trang để ghép lại');$('#ready').hidden=true}};
 }
@@ -198,16 +197,16 @@ function showQR(text,msg){qrText=text;
   catch(e){$('#qmsg').textContent='Không tạo được mã QR: '+e.message+'. Hãy dùng nút sao chép.';$('#qbox').hidden=false;tools()}
 }
 async function host(){
-  role='host';wan=$('#mode').value==='W';newPc(wan);setup(pc.createDataChannel('f'));
+  role='host';wan=true;newPc(wan);setup(pc.createDataChannel('f'));
   st('Đang tạo mã…');
   await pc.setLocalDescription(await pc.createOffer());await gathered();
-  showQR(location.href.split('#')[0]+'#o='+(wan?'W':'L')+pack(pc.localDescription,wan),wan?'Máy kia quét mã này, hoặc bấm Sao chép liên kết để gửi qua tin nhắn':'Máy kia: mở app Camera và quét mã này');
+  showQR(location.href.split('#')[0]+'#o='+pack(pc.localDescription,true),'Máy kia quét mã này bằng app Camera, hoặc bấm Sao chép liên kết để gửi qua tin nhắn');
   st('Chờ máy kia quét');startScan();
 }
 async function join(o){
-  role='join';wan=o[0]==='W';newPc(wan);pc.ondatachannel=e=>setup(e.channel);
+  role='join';wan=true;newPc(wan);pc.ondatachannel=e=>setup(e.channel);
   st('Đang tạo mã trả lời…');
-  await pc.setRemoteDescription(unpack(o.slice(1),'offer'));
+  await pc.setRemoteDescription(unpack(o,'offer'));
   await pc.setLocalDescription(await pc.createAnswer());await gathered();
   showQR('QS1:'+pack(pc.localDescription,wan),'Đưa màn hình này trước camera của máy kia');
   st('Chờ máy kia đọc mã');watch();
@@ -237,7 +236,7 @@ let cur=null,chain=Promise.resolve();const pend={},cancel=new Set();
 const J=o=>dc.send(JSON.stringify(o));
 function setup(ch){
   dc=ch;ch.binaryType='arraybuffer';ch.bufferedAmountLowThreshold=1<<20;
-  ch.onopen=async()=>{st('Đã kết nối');stopScan();$('#connect').hidden=true;$('#ready').hidden=false;
+  ch.onopen=async()=>{ok();stopScan();$('#connect').hidden=true;$('#ready').hidden=false;
     try{await navigator.wakeLock.request('screen')}catch{}};
   ch.onclose=()=>{st('Mất kết nối, tải lại trang để ghép lại');$('#ready').hidden=true};
   ch.onmessage=onMsg;
@@ -307,7 +306,13 @@ const sendAll=fs=>{for(const f of fs)chain=chain.then(()=>dc&&dc.readyState==='o
 const cf=()=>{try{return JSON.parse(localStorage.getItem('qs-ice')||'{}')}catch{return{}}};
 const ice=w=>{if(!w)return[];const c=cf(),a=[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302']}];
   const urls=(c.url||'').split(/[\s,]+/).filter(Boolean);if(urls.length&&c.user&&c.pass)a.push({urls,username:c.user,credential:c.pass});return a};
-const watch=()=>{clearTimeout(wt);wt=setTimeout(()=>{if(pc.connectionState!=='connected')st(wan?'Không nối được qua internet. Thử cài TURN hoặc dùng hotspot':'Không nối được. Kiểm tra cùng Wi-Fi hoặc dùng hotspot')},25000)};
+async function connType(){try{const r=await pc.getStats();let pair;
+  r.forEach(x=>{if(x.type==='transport'&&x.selectedCandidatePairId)pair=r.get(x.selectedCandidatePairId)});
+  if(!pair)r.forEach(x=>{if(x.type==='candidate-pair'&&x.state==='succeeded'&&x.nominated)pair=x});
+  if(!pair)return'';const t=[r.get(pair.localCandidateId),r.get(pair.remoteCandidateId)].map(c=>c&&c.candidateType);
+  return t.includes('relay')?'qua máy chủ TURN':t.includes('srflx')||t.includes('prflx')?'trực tiếp qua internet':'trực tiếp, cùng mạng'}catch{return''}}
+const ok=()=>{clearTimeout(wt);st('Đã kết nối');connType().then(x=>x&&pc&&pc.connectionState==='connected'&&st('Đã kết nối · '+x))};
+const watch=()=>{clearTimeout(wt);wt=setTimeout(()=>{if(pc.connectionState!=='connected')st('Không nối được. Cùng mạng: kiểm tra Wi-Fi hoặc bật hotspot. Khác mạng: thử cài TURN')},25000)};
 function tools(){$('#qtools').hidden=false;$('#bCopy').textContent=role==='host'?'Sao chép liên kết':'Sao chép mã trả lời';$('#bPaste').hidden=role!=='host'}
 $('#bCopy').onclick=()=>navigator.clipboard.writeText(qrText).then(()=>{$('#bCopy').textContent='Đã sao chép ✓'}).catch(()=>prompt('Sao chép đoạn này:',qrText));
 $('#bPaste').onclick=async()=>{const t=prompt('Dán mã trả lời (bắt đầu bằng QS1:)');if(!t)return;
