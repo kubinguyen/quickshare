@@ -20,7 +20,7 @@ button.g{background:transparent;color:var(--tx);border:1px solid var(--bd)}
 button:focus-visible,label:focus-within{outline:2px solid var(--ac);outline-offset:2px}
 [hidden]{display:none!important}
 .row{display:flex;gap:8px;flex-wrap:wrap}
-#qr{width:min(100%,360px);image-rendering:pixelated;background:#fff;border-radius:8px;display:block;margin:8px auto}
+#qr{width:min(100%,320px);image-rendering:pixelated;background:#fff;border-radius:8px;display:block;margin:8px auto}
 #qmsg{text-align:center;color:var(--tx);font-weight:600}
 video{width:100%;max-height:260px;object-fit:cover;border-radius:10px;background:#000}
 #drop{display:block;border:2px dashed var(--bd);border-radius:12px;padding:28px 12px;text-align:center;cursor:pointer;color:var(--mu)}
@@ -108,9 +108,20 @@ class Sha256{
 /* ---------- mã hóa gói kết nối để nhét vào QR ---------- */
 const b64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
 const unb64=s=>{s=s.replace(/-/g,'+').replace(/_/g,'/');return Uint8Array.from(atob(s+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0))};
-const pipe=async(u,S)=>new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new S('deflate-raw'))).arrayBuffer());
-const enc=async d=>b64(await pipe(new TextEncoder().encode(JSON.stringify({t:d.type,s:d.sdp})),CompressionStream));
-const dec=async s=>{const j=JSON.parse(new TextDecoder().decode(await pipe(unb64(s),DecompressionStream)));return{type:j.t,sdp:j.s}};
+const pack=d=>{
+  const L=d.sdp.split(/\r?\n/),g=r=>{const m=d.sdp.match(r);return m?m[1]:''};
+  const u=g(/a=ice-ufrag:(\S+)/),pw=g(/a=ice-pwd:(\S+)/),fp=g(/a=fingerprint:sha-256 ([0-9A-Fa-f:]+)/);
+  const c=L.map(l=>l.match(/^a=candidate:(\S+) 1 udp (\d+) (\S+) (\d+) typ host/i)).filter(m=>m&&!m[3].includes(':')).slice(0,3).map(m=>[m[1],m[2],m[3],m[4]].join('_'));
+  if(!u||!pw||!fp||!c.length)throw Error('Không lấy được địa chỉ mạng. Hãy bật Wi-Fi hoặc hotspot rồi thử lại');
+  return [u,pw,b64(Uint8Array.from(fp.split(':'),h=>parseInt(h,16))),c.join(',')].join('!')};
+const unpack=(s,type)=>{
+  const [u,pw,f,c]=s.split('!');
+  const fp=Array.from(unb64(f),b=>b.toString(16).padStart(2,'0').toUpperCase()).join(':');
+  const cs=c.split(',').filter(Boolean).map(x=>{const [fd,pr,ip,pt]=x.split('_');return 'a=candidate:'+fd+' 1 udp '+pr+' '+ip+' '+pt+' typ host'});
+  return{type,sdp:['v=0','o=- 1 2 IN IP4 127.0.0.1','s=-','t=0 0','a=group:BUNDLE 0','a=msid-semantic: WMS',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel','c=IN IP4 0.0.0.0',...cs,
+    'a=ice-ufrag:'+u,'a=ice-pwd:'+pw,'a=fingerprint:sha-256 '+fp,'a=setup:'+(type==='offer'?'actpass':'active'),
+    'a=mid:0','a=sctp-port:5000','a=max-message-size:262144',''].join('\r\n')}};
 
 /* ---------- WebRTC + QR ---------- */
 let pc,dc,stream,scanning=false,offerStr=null,facing='environment';
@@ -120,25 +131,26 @@ function newPc(){
   pc=new RTCPeerConnection({iceServers:[]});
   pc.onconnectionstatechange=()=>{const s=pc.connectionState;
     if(s==='connected')st('Đã kết nối');
-    if(s==='failed'||s==='closed'||s==='disconnected'){st('Mất kết nối, tải lại trang để ghép lại');$('#ready').hidden=true}};
+    if(s==='disconnected')st('Mất tín hiệu, đang thử nối lại…');
+    if(s==='failed'||s==='closed'){st('Mất kết nối, tải lại trang để ghép lại');$('#ready').hidden=true}};
 }
 function showQR(text,msg){
-  try{const q=qrcode(0,'L');q.addData(text);q.make();$('#qr').src=q.createDataURL(4,4);$('#qmsg').textContent=msg;$('#qbox').hidden=false}
+  try{const q=qrcode(0,'L');q.addData(text);q.make();$('#qr').src=q.createDataURL(6,4);$('#qmsg').textContent=msg;$('#qbox').hidden=false}
   catch(e){$('#qmsg').textContent='Không tạo được mã QR: '+e.message;$('#qbox').hidden=false}
 }
 async function host(){
   newPc();setup(pc.createDataChannel('f'));
   st('Đang tạo mã…');
   await pc.setLocalDescription(await pc.createOffer());await gathered();
-  showQR(location.href.split('#')[0]+'#o='+await enc(pc.localDescription),'Máy kia: mở app Camera và quét mã này');
+  showQR(location.href.split('#')[0]+'#o='+pack(pc.localDescription),'Máy kia: mở app Camera và quét mã này');
   st('Chờ máy kia quét');startScan();
 }
 async function join(o){
   newPc();pc.ondatachannel=e=>setup(e.channel);
   st('Đang tạo mã trả lời…');
-  await pc.setRemoteDescription(await dec(o));
+  await pc.setRemoteDescription(unpack(o,'offer'));
   await pc.setLocalDescription(await pc.createAnswer());await gathered();
-  showQR('QS1:'+await enc(pc.localDescription),'Đưa màn hình này trước camera của máy kia');
+  showQR('QS1:'+pack(pc.localDescription),'Đưa màn hình này trước camera của máy kia');
   st('Chờ máy kia đọc mã');
 }
 async function startScan(){
@@ -151,7 +163,7 @@ async function startScan(){
       x.drawImage(v,0,0,c.width,c.height);
       const r=jsQR(x.getImageData(0,0,c.width,c.height).data,c.width,c.height);
       if(r&&r.data.startsWith('QS1:')){stopScan();
-        try{await pc.setRemoteDescription(await dec(r.data.slice(4)));st('Đang kết nối…')}catch(e){st('Mã không hợp lệ, thử lại')}
+        try{await pc.setRemoteDescription(unpack(r.data.slice(4),'answer'));st('Đang kết nối…')}catch(e){st('Mã không hợp lệ, thử lại')}
         return}}
     await sleep(120)}
 }
@@ -241,7 +253,7 @@ $('#bBt').onclick=()=>{$('#btmsg').textContent=navigator.bluetooth
   ?'Trình duyệt này có Web Bluetooth, nhưng nó chỉ làm máy khách và Safari trên iPhone không hỗ trợ, nên không truyền file giữa hai trình duyệt được. Hãy dùng Wi-Fi qua mã QR.'
   :'Trình duyệt này không hỗ trợ Web Bluetooth. Hãy dùng Wi-Fi qua mã QR.'};
 
-const miss=!window.RTCPeerConnection?'WebRTC':typeof CompressionStream==='undefined'?'CompressionStream (cần Chrome 80+ / Safari 16.4+)':typeof qrcode==='undefined'?'thư viện QR':typeof jsQR==='undefined'?'thư viện đọc QR':'';
+const miss=!window.RTCPeerConnection?'WebRTC':typeof qrcode==='undefined'?'thư viện QR':typeof jsQR==='undefined'?'thư viện đọc QR':'';
 if(miss){st('Thiếu: '+miss);$('#bHost').disabled=true}
 else if(location.hash.startsWith('#o=')){
   offerStr=location.hash.slice(3);history.replaceState(null,'',location.pathname+location.search);
