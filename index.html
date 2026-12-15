@@ -53,6 +53,26 @@ footer{font-size:13px;color:var(--mu)}
 .th.on{display:block}.th img,.th video{width:100%;height:100%;object-fit:cover;display:block}
 #lb{position:fixed;inset:0;background:rgba(0,0,0,.93);display:grid;place-items:center;z-index:9;padding:8px}
 #lb img,#lb video{max-width:100%;max-height:100%}
+html{-webkit-text-size-adjust:100%}
+body{min-height:100dvh;font-size:clamp(15px,calc(14px + .3vw),18px);padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+main{max-width:min(100%,720px)}
+#connect{width:100%;max-width:520px;justify-self:center}
+#ready{grid-column:1/-1}
+#list{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+#qr{width:min(100%,340px,52dvh)}
+video{max-height:min(260px,36dvh)}
+@media(min-width:1000px){main{max-width:960px}.pick{max-width:560px}}
+@media(max-width:360px){.pick{grid-template-columns:1fr}}
+@media(pointer:coarse){button{min-height:44px}.ac button{min-height:40px}}
+@media(orientation:landscape) and (max-height:500px){
+  #connect{max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+  #hostbox,#joinbox{grid-column:1/-1}#qbox,#vbox{margin:0}
+  #qr{width:min(100%,260px,70dvh)}video{max-height:60dvh}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+select,#adv input{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px;width:100%}
+#mode{margin-bottom:12px}#adv{margin-top:10px}#adv input{margin:6px 0}#qtools{margin:8px 0 0;justify-content:center}
+#qr{box-sizing:border-box;border:10px solid #0b0b0b;border-radius:14px;filter:brightness(var(--qb,.7))}
+#qbrt{justify-content:center}#qbrt input{width:min(60%,220px)}
 </style>
 </head>
 <body>
@@ -61,7 +81,8 @@ footer{font-size:13px;color:var(--mu)}
 
 <section class="card" id="connect">
   <div id="hostbox">
-    <p>Máy nhận (bật hotspot): bấm nút dưới để hiện mã. Máy còn lại quét bằng app Camera.</p>
+    <p>Chọn cách kết nối rồi bấm nút để hiện mã. Máy còn lại quét bằng app Camera.</p>
+    <select id="mode"><option value="L">Cùng Wi-Fi hoặc hotspot (nhanh, mã QR nhỏ)</option><option value="W">Khác mạng: 4G, Wi-Fi khác (qua internet)</option></select>
     <div class="row"><button id="bHost">Tạo mã kết nối</button></div>
   </div>
   <div id="joinbox" hidden>
@@ -70,7 +91,9 @@ footer{font-size:13px;color:var(--mu)}
   </div>
   <div id="qbox" hidden>
     <img id="qr" alt="Mã QR ghép nối">
+    <label class="sw" id="qbrt">Độ sáng mã QR <input type="range" id="qb" min="30" max="100" value="70"></label>
     <p id="qmsg"></p>
+    <div class="row" id="qtools" hidden><button class="g" id="bCopy">Sao chép</button><button class="g" id="bPaste" hidden>Dán mã trả lời</button></div>
   </div>
   <div id="vbox" hidden>
     <video id="vid" playsinline muted></video>
@@ -93,6 +116,13 @@ footer{font-size:13px;color:var(--mu)}
   <button class="g" id="bBt">Bluetooth</button>
   <p id="btmsg" style="margin-top:8px"></p>
   <p id="off"></p>
+  <details id="adv"><summary>Cài đặt TURN (khi 4G không nối được)</summary>
+    <input id="t_url" placeholder="Địa chỉ TURN, ví dụ turn:ten-may-chu:443">
+    <input id="t_user" placeholder="Tên đăng nhập TURN">
+    <input id="t_pass" type="password" placeholder="Mật khẩu TURN">
+    <button class="g" id="bTurn">Lưu trên máy này</button> <span id="tmsg"></span>
+    <p class="note">Nên nhập trên cả hai máy. Lưu riêng trong trình duyệt, không nằm trong mã nguồn.</p>
+  </details>
 </footer>
 </main>
 
@@ -134,54 +164,61 @@ class Sha256{
 /* ---------- mã hóa gói kết nối để nhét vào QR ---------- */
 const b64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
 const unb64=s=>{s=s.replace(/-/g,'+').replace(/_/g,'/');return Uint8Array.from(atob(s+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0))};
-const pack=d=>{
+const TY={h:'host',s:'srflx',r:'relay'},RK={relay:0,srflx:1,host:2};
+const pack=(d,w)=>{
   const L=d.sdp.split(/\r?\n/),g=r=>{const m=d.sdp.match(r);return m?m[1]:''};
   const u=g(/a=ice-ufrag:(\S+)/),pw=g(/a=ice-pwd:(\S+)/),fp=g(/a=fingerprint:sha-256 ([0-9A-Fa-f:]+)/);
-  const c=L.map(l=>l.match(/^a=candidate:(\S+) 1 udp (\d+) (\S+) (\d+) typ host/i)).filter(m=>m&&!m[3].includes(':')).slice(0,3).map(m=>[m[1],m[2],m[3],m[4]].join('_'));
+  let c=L.map(l=>l.match(/^a=candidate:(\S+) 1 udp (\d+) (\S+) (\d+) typ (host|srflx|relay)/i)).filter(m=>m&&(w?!/^fe80/i.test(m[3]):m[5].toLowerCase()==='host'&&!m[3].includes(':')));
+  if(w)c.sort((a,b)=>RK[a[5].toLowerCase()]-RK[b[5].toLowerCase()]||b[3].includes(':')-a[3].includes(':'));
+  c=c.slice(0,w?5:3).map(m=>[m[1],m[2],m[3],m[4],m[5][0].toLowerCase()].join('_'));
   if(!u||!pw||!fp||!c.length)throw Error('Không lấy được địa chỉ mạng. Hãy bật Wi-Fi hoặc hotspot rồi thử lại');
   return [u,pw,b64(Uint8Array.from(fp.split(':'),h=>parseInt(h,16))),c.join(',')].join('!')};
 const unpack=(s,type)=>{
   const [u,pw,f,c]=s.split('!');
   const fp=Array.from(unb64(f),b=>b.toString(16).padStart(2,'0').toUpperCase()).join(':');
-  const cs=c.split(',').filter(Boolean).map(x=>{const [fd,pr,ip,pt]=x.split('_');return 'a=candidate:'+fd+' 1 udp '+pr+' '+ip+' '+pt+' typ host'});
+  const cs=c.split(',').filter(Boolean).map(x=>{const [fd,pr,ip,pt,t]=x.split('_'),y=TY[t]||'host';return 'a=candidate:'+fd+' 1 udp '+pr+' '+ip+' '+pt+' typ '+y+(y==='host'?'':' raddr 0.0.0.0 rport 0')});
   return{type,sdp:['v=0','o=- 1 2 IN IP4 127.0.0.1','s=-','t=0 0','a=group:BUNDLE 0','a=msid-semantic: WMS',
     'm=application 9 UDP/DTLS/SCTP webrtc-datachannel','c=IN IP4 0.0.0.0',...cs,
     'a=ice-ufrag:'+u,'a=ice-pwd:'+pw,'a=fingerprint:sha-256 '+fp,'a=setup:'+(type==='offer'?'actpass':'active'),
     'a=mid:0','a=sctp-port:5000','a=max-message-size:262144',''].join('\r\n')}};
 
 /* ---------- WebRTC + QR ---------- */
-let pc,dc,stream,scanning=false,offerStr=null,facing='environment';
-const gathered=()=>new Promise(r=>{if(pc.iceGatheringState==='complete')return r();pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&r();setTimeout(r,4000)});
-function newPc(){
+let pc,dc,stream,scanning=false,offerStr=null,facing='environment',wan=false,qrText='',role='',wt;
+const gathered=()=>new Promise(r=>{if(pc.iceGatheringState==='complete')return r();pc.onicegatheringstatechange=()=>pc.iceGatheringState==='complete'&&r();setTimeout(r,wan?7000:4000)});
+function newPc(w){
   if(pc)pc.close();
-  pc=new RTCPeerConnection({iceServers:[]});
+  pc=new RTCPeerConnection({iceServers:ice(w)});
   pc.onconnectionstatechange=()=>{const s=pc.connectionState;
-    if(s==='connected')st('Đã kết nối');
+    if(s==='connected'){clearTimeout(wt);st('Đã kết nối')}
     if(s==='disconnected')st('Mất tín hiệu, đang thử nối lại…');
     if(s==='failed'||s==='closed'){st('Mất kết nối, tải lại trang để ghép lại');$('#ready').hidden=true}};
 }
-function showQR(text,msg){
-  try{const q=qrcode(0,'L');q.addData(text);q.make();$('#qr').src=q.createDataURL(6,4);$('#qmsg').textContent=msg;$('#qbox').hidden=false}
-  catch(e){$('#qmsg').textContent='Không tạo được mã QR: '+e.message;$('#qbox').hidden=false}
+function showQR(text,msg){qrText=text;
+  try{const q=qrcode(0,'L');q.addData(text);q.make();$('#qr').src=q.createDataURL(6,4);$('#qmsg').textContent=msg;$('#qbox').hidden=false;tools()}
+  catch(e){$('#qmsg').textContent='Không tạo được mã QR: '+e.message+'. Hãy dùng nút sao chép.';$('#qbox').hidden=false;tools()}
 }
 async function host(){
-  newPc();setup(pc.createDataChannel('f'));
+  role='host';wan=$('#mode').value==='W';newPc(wan);setup(pc.createDataChannel('f'));
   st('Đang tạo mã…');
   await pc.setLocalDescription(await pc.createOffer());await gathered();
-  showQR(location.href.split('#')[0]+'#o='+pack(pc.localDescription),'Máy kia: mở app Camera và quét mã này');
+  showQR(location.href.split('#')[0]+'#o='+(wan?'W':'L')+pack(pc.localDescription,wan),wan?'Máy kia quét mã này, hoặc bấm Sao chép liên kết để gửi qua tin nhắn':'Máy kia: mở app Camera và quét mã này');
   st('Chờ máy kia quét');startScan();
 }
 async function join(o){
-  newPc();pc.ondatachannel=e=>setup(e.channel);
+  role='join';wan=o[0]==='W';newPc(wan);pc.ondatachannel=e=>setup(e.channel);
   st('Đang tạo mã trả lời…');
-  await pc.setRemoteDescription(unpack(o,'offer'));
+  await pc.setRemoteDescription(unpack(o.slice(1),'offer'));
   await pc.setLocalDescription(await pc.createAnswer());await gathered();
-  showQR('QS1:'+pack(pc.localDescription),'Đưa màn hình này trước camera của máy kia');
-  st('Chờ máy kia đọc mã');
+  showQR('QS1:'+pack(pc.localDescription,wan),'Đưa màn hình này trước camera của máy kia');
+  st('Chờ máy kia đọc mã');watch();
 }
 async function startScan(){
-  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}})}
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1080}}})}
   catch(e){$('#qmsg').textContent+=' (Không mở được camera: '+e.message+')';return}
+  try{const t=stream.getVideoTracks()[0],cp=t.getCapabilities?t.getCapabilities():{},adv=[];
+    if(cp.focusMode&&cp.focusMode.includes('continuous'))adv.push({focusMode:'continuous'});
+    if(cp.exposureCompensation&&cp.exposureCompensation.min<=-1)adv.push({exposureCompensation:-1});
+    if(adv.length)await t.applyConstraints({advanced:adv})}catch{}
   const v=$('#vid');v.srcObject=stream;await v.play();$('#vbox').hidden=false;scanning=true;
   const c=document.createElement('canvas'),x=c.getContext('2d',{willReadFrequently:true});
   while(scanning){
@@ -189,7 +226,7 @@ async function startScan(){
       x.drawImage(v,0,0,c.width,c.height);
       const r=jsQR(x.getImageData(0,0,c.width,c.height).data,c.width,c.height);
       if(r&&r.data.startsWith('QS1:')){stopScan();
-        try{await pc.setRemoteDescription(unpack(r.data.slice(4),'answer'));st('Đang kết nối…')}catch(e){st('Mã không hợp lệ, thử lại')}
+        try{await pc.setRemoteDescription(unpack(r.data.slice(4),'answer'));st('Đang kết nối…');watch()}catch(e){st('Mã không hợp lệ, thử lại')}
         return}}
     await sleep(120)}
 }
@@ -265,6 +302,19 @@ async function send(file){
   }catch(e){ui.clear();ui.set('Lỗi: '+e.message,0)}
 }
 const sendAll=fs=>{for(const f of fs)chain=chain.then(()=>dc&&dc.readyState==='open'?send(f):0)};
+
+/* ---------- khác mạng: STUN/TURN, sao chép, dán mã ---------- */
+const cf=()=>{try{return JSON.parse(localStorage.getItem('qs-ice')||'{}')}catch{return{}}};
+const ice=w=>{if(!w)return[];const c=cf(),a=[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302']}];
+  const urls=(c.url||'').split(/[\s,]+/).filter(Boolean);if(urls.length&&c.user&&c.pass)a.push({urls,username:c.user,credential:c.pass});return a};
+const watch=()=>{clearTimeout(wt);wt=setTimeout(()=>{if(pc.connectionState!=='connected')st(wan?'Không nối được qua internet. Thử cài TURN hoặc dùng hotspot':'Không nối được. Kiểm tra cùng Wi-Fi hoặc dùng hotspot')},25000)};
+function tools(){$('#qtools').hidden=false;$('#bCopy').textContent=role==='host'?'Sao chép liên kết':'Sao chép mã trả lời';$('#bPaste').hidden=role!=='host'}
+$('#bCopy').onclick=()=>navigator.clipboard.writeText(qrText).then(()=>{$('#bCopy').textContent='Đã sao chép ✓'}).catch(()=>prompt('Sao chép đoạn này:',qrText));
+$('#bPaste').onclick=async()=>{const t=prompt('Dán mã trả lời (bắt đầu bằng QS1:)');if(!t)return;
+  try{await pc.setRemoteDescription(unpack(t.trim().replace(/^QS1:/,''),'answer'));stopScan();st('Đang kết nối…');watch()}catch(e){st('Mã không hợp lệ, thử lại')}};
+{const c=cf();$('#t_url').value=c.url||'';$('#t_user').value=c.user||'';$('#t_pass').value=c.pass||''}
+$('#qb').oninput=e=>document.documentElement.style.setProperty('--qb',e.target.value/100);
+$('#bTurn').onclick=()=>{try{localStorage.setItem('qs-ice',JSON.stringify({url:$('#t_url').value.trim(),user:$('#t_user').value.trim(),pass:$('#t_pass').value.trim()}));$('#tmsg').textContent='Đã lưu'}catch{$('#tmsg').textContent='Không lưu được'}};
 
 /* ---------- giao diện ---------- */
 $('#bHost').onclick=()=>host().catch(e=>st('Lỗi: '+e.message));
